@@ -3,6 +3,7 @@ import re
 import warnings
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import timedelta
 from importlib import import_module
 from unittest.mock import patch
 
@@ -33,6 +34,8 @@ from pydantic_ai.models import (
     infer_model_profile,
     parse_model_id,
 )
+from pydantic_ai.models.concurrency import ConcurrencyLimitedModel
+from pydantic_ai.models.instrumented import InstrumentedModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.profiles import ModelProfile
@@ -52,6 +55,10 @@ with try_import() as imports_successful:
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
     from pydantic_ai.models.openrouter import OpenRouterModel
     from pydantic_ai.providers import openai
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+with try_import() as temporal_imports_successful:
+    from pydantic_ai.durable_exec.temporal._model import TemporalModel
 
 if not imports_successful():
     pytest.skip('model packages were not installed', allow_module_level=True)  # pragma: lax no cover
@@ -896,6 +903,83 @@ def test_profile_context_window_callable_override():
         model = OpenAIChatModel('gpt-5', profile=profile)
     assert model.profile.get('context_window') is None
     assert inferred_context_windows[0] is not None
+
+
+def test_wrapper_model_forwards_tool_capabilities(anthropic_api_key: str):
+    """Reading model capabilities makes no provider request."""
+    model = AnthropicModel('claude-sonnet-4-5', provider=AnthropicProvider(api_key=anthropic_api_key))
+    limited = ConcurrencyLimitedModel(model, limiter=1)
+
+    for wrapper in (limited, InstrumentedModel(limited)):
+        assert wrapper.tool_deferral_mode == model.tool_deferral_mode
+        assert wrapper.tool_addition_mode == model.tool_addition_mode
+        assert wrapper.supported_tool_deferral_modes == model.supported_tool_deferral_modes
+        assert wrapper.supported_tool_addition_modes == model.supported_tool_addition_modes
+        assert wrapper.unsupported_settings == model.unsupported_settings
+        assert wrapper.supported_native_tools() == model.supported_native_tools()
+
+
+def test_wrapper_model_forwards_compaction_and_tool_addition(openai_api_key: str):
+    """Reading model capabilities makes no provider request."""
+    model = OpenAIResponsesModel('gpt-5', provider=openai.OpenAIProvider(api_key=openai_api_key))
+    wrapper = InstrumentedModel(model)
+
+    assert wrapper.compaction_retains_standing_prompt is True
+    assert wrapper.tool_deferral_mode == model.tool_deferral_mode == 'with_tool_search'
+    assert wrapper.tool_addition_mode == model.tool_addition_mode == 'with_definitions'
+    assert WrapperModel.compaction_retains_standing_prompt is False
+    assert WrapperModel.supported_native_tools() == Model.supported_native_tools()
+
+    class RestrictedWrapper(WrapperModel):
+        compaction_retains_standing_prompt = False
+        supported_tool_deferral_modes = frozenset()
+        supported_tool_addition_modes = frozenset()
+
+    restricted = RestrictedWrapper(model)
+    assert restricted.compaction_retains_standing_prompt is False
+    assert restricted.tool_deferral_mode is None
+    assert restricted.tool_addition_mode is None
+
+    class RestrictedProfileWrapper(WrapperModel):
+        @property
+        def profile(self) -> ModelProfile:
+            return ModelProfile()
+
+    restricted_profile = RestrictedProfileWrapper(model)
+    assert restricted_profile.tool_deferral_mode is None
+    assert restricted_profile.tool_addition_mode is None
+
+    with patch.object(wrapper, 'supported_native_tools', Model.supported_native_tools):
+        assert wrapper.supported_native_tools() == Model.supported_native_tools()
+
+
+@pytest.mark.skipif(not temporal_imports_successful(), reason='temporal not installed')
+def test_temporal_model_capabilities_follow_active_model(openai_api_key: str):
+    """Capability lookup selects the active adapter without running an activity or sending a request."""
+    default = TestModel()
+    alternate = OpenAIResponsesModel('gpt-5', provider=openai.OpenAIProvider(api_key=openai_api_key))
+    temporal_model = TemporalModel(
+        default,
+        activity_name_prefix='test__capabilities',
+        activity_config={'start_to_close_timeout': timedelta(seconds=60)},
+        deps_type=type(None),
+        models={'alt': alternate},
+    )
+
+    assert temporal_model.supported_native_tools() == default.supported_native_tools()
+    assert temporal_model.compaction_retains_standing_prompt is False
+
+    with temporal_model.using_model('alt'):
+        assert temporal_model.tool_deferral_mode == alternate.tool_deferral_mode
+        assert temporal_model.tool_addition_mode == alternate.tool_addition_mode
+        assert temporal_model.supported_native_tools() == alternate.supported_native_tools()
+        assert temporal_model.compaction_retains_standing_prompt is True
+
+    with temporal_model.using_model('openai-responses:gpt-5.2'):
+        assert temporal_model.tool_deferral_mode is None
+        assert temporal_model.tool_addition_mode is None
+        assert not temporal_model.supported_native_tools()
+        assert temporal_model.compaction_retains_standing_prompt is False
 
 
 def test_wrapper_model_deepcopy():

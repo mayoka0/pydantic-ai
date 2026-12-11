@@ -427,6 +427,10 @@ class TemporalModel(WrapperModel):
             return self._models_by_id[model_id]
         return model_id
 
+    def _model_for_capabilities(self) -> Model | None:
+        current = self._current_model()
+        return None if isinstance(current, str) else current
+
     @property
     def model_name(self) -> str:
         """Get the model name, inferring from raw strings without provider construction."""

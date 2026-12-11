@@ -7770,6 +7770,17 @@
         "pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_model.py::TemporalModel._durable_unit_messages"
       ]
     },
+    "WrapperModel._model_for_capabilities": {
+      "engines": [
+        "temporal"
+      ],
+      "kinds": [
+        "override"
+      ],
+      "sites": [
+        "pydantic_ai_slim/pydantic_ai/durable_exec/temporal/_model.py::TemporalModel._model_for_capabilities"
+      ]
+    },
     "WrapperModel._model_for_response": {
       "engines": [
         "temporal"

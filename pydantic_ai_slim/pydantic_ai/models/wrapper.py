@@ -16,7 +16,7 @@ from .._run_context import RunContext
 from .._warnings import PydanticAIDeprecationWarning
 from ..messages import ModelMessage, ModelResponse, ModelResponsePart
 from ..native_tools import AbstractNativeTool
-from ..profiles import ModelProfile
+from ..profiles import ModelProfile, ToolAdditionMode, ToolDeferralMode
 from ..providers import Provider
 from ..settings import ModelSettings, ThinkingEffort
 from ..usage import RequestUsage
@@ -331,6 +331,39 @@ class WrapperModel(Model):
         # `UsageLimits.count_tokens_before_request` — which prefers the URL over the provider name,
         # so a wrapped model prices the same as an unwrapped one only once this forwards.
         return self.wrapped.base_url
+
+    @property
+    def tool_deferral_mode(self) -> ToolDeferralMode | None:
+        # A wrapper can restrict the mode through its own profile or supported modes.
+        if type(self).profile is WrapperModel.profile and self._inherits_model_member('supported_tool_deferral_modes'):
+            return self.wrapped.tool_deferral_mode
+        return super().tool_deferral_mode
+
+    @property
+    def tool_addition_mode(self) -> ToolAdditionMode | None:
+        if type(self).profile is WrapperModel.profile and self._inherits_model_member('supported_tool_addition_modes'):
+            return self.wrapped.tool_addition_mode
+        return super().tool_addition_mode
+
+    def _model_for_capabilities(self) -> Model | None:
+        return self.wrapped
+
+    def _inherits_model_member(self, item: str) -> bool:
+        mro = type(self).__mro__
+        return item not in vars(self) and not any(item in vars(cls) for cls in mro[: mro.index(Model)])
+
+    def __getattribute__(self, item: str) -> Any:
+        if item in {
+            'supported_tool_deferral_modes',
+            'supported_tool_addition_modes',
+            'unsupported_settings',
+            'compaction_retains_standing_prompt',
+            'supported_native_tools',
+        } and self._inherits_model_member(item):
+            # Keep the class API and only forward declarations inherited from `Model`.
+            if (model := self._model_for_capabilities()) is not None:
+                return getattr(model, item)
+        return super().__getattribute__(item)
 
     def __getattr__(self, item: str):
         if item == 'wrapped':
